@@ -101,6 +101,9 @@
 #                          "TypeError: Illegal invocation")
 #  55. core bundles      — Backspace's keyup with no second selection marker
 #                          leaves the line alone (it threw reading 'nextSibling')
+#  56. core bundles      — A space before or after more of the same line stays
+#                          a space (words at a formatting boundary were glued
+#                          by &nbsp; after a paste from Docs, Word or a page)
 #
 # Usage:
 #   ./apply-fixes.sh
@@ -1205,13 +1208,14 @@ for word_paste_bundle in (
 #
 # Upstream patterns (variable names change each release):
 #   core: !g.helpers.isMobile()&&g.$tb&&r.parent().length&&r.parent().get(0)!==g.$tb.get(0)&&(o=r.parent().offset().top,…
-#   AI:   T.opts.toolbarBottom&&(r=n<0?Math.abs(n)+i+i:n+i),r+=T.$box.offset().top,
+#   AI:   T.opts.toolbarBottom&&(r=n<0?Math.abs(n)+i+i:n+i),r+=T.helpers.scrollTop(),
+#         (5.5.0 and before added T.$box.offset().top here; 5.6.0 passes a page top)
 #
 # Fixed patterns:
 #   core: …&&r.parent().get(0)!==g.$tb.get(0)&&!(g.$box&&r.parent().get(0)===g.$box.get(0))&&(o=r.parent().offset().top,…
 #   AI:   T.opts.toolbarBottom&&(…),r=Math.max(r,function(e){for(var t=0;e&&1===e.nodeType&&e!==e.ownerDocument.body;
 #           e=e.parentNode)/auto|scroll|hidden|clip|overlay/.test(getComputedStyle(e).overflowY)&&(t=Math.max(t,
-#           e.getBoundingClientRect().top));return t}(T.$box[0].parentNode)+15),r+=T.$box.offset().top,
+#           e.getBoundingClientRect().top));return t}(T.$box[0].parentNode)+15),r+=T.helpers.scrollTop(),
 
 for core_bundle in (
     "js/froala_editor.min.js",
@@ -1238,7 +1242,7 @@ for ai_bundle in (
         f'{ai_bundle}: the AI popup keeps its top inside the window and its scroll box',
         re.compile(
             r'(([\w$]+)\.opts\.toolbarBottom&&\(([\w$]+)=[\w$]+<0\?Math\.abs\([\w$]+\)\+[\w$]+\+[\w$]+:[\w$]+\+[\w$]+\),)'
-            r'(\3\+=\2\.\$box\.offset\(\)\.top,)'
+            r'(\3\+=\2\.helpers\.scrollTop\(\),)'
         ),
         lambda m: (
             f'{m[1]}{m[3]}=Math.max({m[3]},function(e){{for(var t=0;e&&1===e.nodeType&&e!==e.ownerDocument.body;'
@@ -2180,7 +2184,8 @@ for image_bundle in (
 # paste as it is (pictures it can't show become PA's placeholders).
 #
 # Upstream pattern (variable names change each release):
-#   …S.browser.mozilla&&(…)&&(t=S.paste.getCachedClipboardData("html"));e=(new DOMParser).parseFromString(t,"text/html").querySelector("img");
+#   …S.browser.mozilla&&e&&(…)&&(t=S.paste.getCachedClipboardData("html"));e=(new DOMParser).parseFromString(t,"text/html").querySelector("img");
+#   (the "&&e" is 5.6.0's: Firefox's cached HTML only when the clipboard has text/html)
 #
 # Fixed pattern:
 #   …(t=S.paste.getCachedClipboardData("html"));var frCopy=…,frImages=frCopy.querySelectorAll("img");
@@ -2213,7 +2218,7 @@ for image_bundle in (
         f'{image_bundle}: a copy with text and picture files pastes whole',
         re.compile(
             r'(?P<head>var (?P<a>[\w$]+)=[\w$]+\|\|[\w$]+&&[\w$]+\.clipboardData;if\((?P=a)&&(?P=a)\.items\)\{.{0,400}?'
-            r'(?P<S>[\w$]+)\.browser\.mozilla&&\(""===(?P<t>[\w$]+)\|\|/<!--StartFragment-->\(\[ \]\)<!--EndFragment-->/\.test\((?P=t)\)\)'
+            r'(?P<S>[\w$]+)\.browser\.mozilla&&[\w$]+&&\(""===(?P<t>[\w$]+)\|\|/<!--StartFragment-->\(\[ \]\)<!--EndFragment-->/\.test\((?P=t)\)\)'
             r'&&\((?P=t)=(?P=S)\.paste\.getCachedClipboardData\("html"\)\);)'
             r'(?P<tail>[\w$]+=\(new DOMParser\)\.parseFromString\((?P=t),"text/html"\)\.querySelector\("img"\);)',
             re.S
