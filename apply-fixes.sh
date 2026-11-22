@@ -104,6 +104,9 @@
 #  56. core bundles      — A space before or after more of the same line stays
 #                          a space (words at a formatting boundary were glued
 #                          by &nbsp; after a paste from Docs, Word or a page)
+#  57. core bundles      — Backspace after a link or formatted text that leaves
+#                          a space at its end (ENTER_BR) keeps the space and the
+#                          caret there (it threw reading 'textContent')
 #
 # Usage:
 #   ./apply-fixes.sh
@@ -2410,6 +2413,53 @@ for core_bundle in (
             f'.replace(/^\\u00A0([^ $])/," $1")).length'
         ),
         lambda c: '!frPrev||' in c,
+    )
+
+
+# ── Fix 57: core bundles — Backspace keeps a space left at an inline's end ───
+#
+# cursor.backspace deletes the character before the caret in the last text of
+# what precedes the caret: the text itself, or the last text inside a link,
+# <strong> or pasted <span> right before it. In ENTER_BR, when what is left
+# ends with a space (or the text is emptied), it puts a zero-width space (and
+# the selection markers) before the caret's marker so the space is not lost,
+# then reads the text's next sibling, taking it for what it just put there.
+# That holds only when the text is the marker's own previous sibling. After a
+# link or formatted text the text is inside that element and has no next
+# sibling: Backspace threw "Cannot read properties of null (reading
+# 'textContent')", left Froala's caret marker in the line and the space was
+# lost, gluing the words (LogRocket, a pitch edited on 2026-11-22). The
+# zero-width space and markers go right after the text, where the normal path
+# puts the caret too: for a text that is the marker's previous sibling that is
+# the same place as before.
+#
+# Upstream pattern (variable names change each release):
+#   (f.node.isBlock(p(e).parentsUntil(f.el).last().get(0))&&!f.opts.keepFormatOnDelete&&e.insertAdjacentHTML("beforebegin",U.MARKERS),e.insertAdjacentHTML("beforebegin",U.INVISIBLE_SPACE),n=n.nextSibling)
+#
+# Fixed pattern:
+#   (p(n).after((f.node.isBlock(p(e).parentsUntil(f.el).last().get(0))&&!f.opts.keepFormatOnDelete?U.MARKERS:"")+U.INVISIBLE_SPACE),n=n.nextSibling)
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: Backspace keeps a space left at an inline's end",
+        re.compile(
+            r'\(([\w$]+)\.node\.isBlock\(([\w$]+)\(([\w$]+)\)\.parentsUntil\(\1\.el\)\.last\(\)\.get\(0\)\)&&!\1\.opts\.keepFormatOnDelete&&'
+            r'\3\.insertAdjacentHTML\("beforebegin",([\w$]+)\.MARKERS\),\3\.insertAdjacentHTML\("beforebegin",\4\.INVISIBLE_SPACE\),'
+            r'([\w$]+)=\5\.nextSibling\)'
+        ),
+        lambda m: (
+            f'({m[2]}({m[5]}).after(({m[1]}.node.isBlock({m[2]}({m[3]}).parentsUntil({m[1]}.el).last().get(0))'
+            f'&&!{m[1]}.opts.keepFormatOnDelete?{m[4]}.MARKERS:"")+{m[4]}.INVISIBLE_SPACE),{m[5]}={m[5]}.nextSibling)'
+        ),
+        lambda c: re.search(
+            r'\.opts\.keepFormatOnDelete\?[\w$]+\.MARKERS:""\)\+[\w$]+\.INVISIBLE_SPACE\),([\w$]+)=\1\.nextSibling\)',
+            c,
+        )
+        is not None,
     )
 
 
