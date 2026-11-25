@@ -107,6 +107,9 @@
 #  57. core bundles      — Backspace after a link or formatted text that leaves
 #                          a space at its end (ENTER_BR) keeps the space and the
 #                          caret there (it threw reading 'textContent')
+#  58. word_paste bundles — A Word for the web list whose items start with
+#                          white space pastes (it threw "Failed to execute
+#                          'querySelectorAll'" and the paste was lost)
 #
 # Usage:
 #   ./apply-fixes.sh
@@ -2460,6 +2463,51 @@ for core_bundle in (
             c,
         )
         is not None,
+    )
+
+
+# ── Fix 58: word_paste bundles — a Word for the web list item is copied whole ─
+#
+# A list copied from Word for the web is a div.ListContainerWrapper holding a
+# <ul>/<ol> whose <li>s each hold one <p class="Paragraph">. The clean-up
+# rebuilds each <li> from a copy of what is inside it, made by handing the
+# <li>'s innerHTML to Froala's $(). $() reads a string as HTML only when its
+# first character is "<"; anything else is a CSS selector for
+# document.querySelectorAll. When the <li> starts with white space before its
+# <p> (as Word for the web's clipboard has it), the paragraph's markup went to
+# querySelectorAll: the paste threw "SyntaxError: Failed to execute
+# 'querySelectorAll' on 'Document': ' <p class="Paragraph …' is not a valid
+# selector" and nothing was pasted (LogRocket, a pitch on 2026-11-25). Copy the
+# <li>'s content as nodes instead: its one element child when the rest is only
+# formatting white space (what $() gave for an item starting with "<"), else
+# the whole <li>, so text or more elements in it are kept.
+#
+# Upstream pattern (variable names change each release):
+#   {var a=I(i.get(l).innerHTML),s=(a.find("span")
+#
+# Fixed pattern:
+#   {var a=I(function(frLi){var frOnly=frLi.firstElementChild;return frOnly&&frOnly===frLi.lastElementChild&&
+#     !Array.prototype.some.call(frLi.childNodes,function(frNode){return 3===frNode.nodeType&&/[^ \t\n\r\f]/.test(frNode.data)})
+#     ?frOnly.cloneNode(!0):frLi.cloneNode(!0)}(i.get(l))),s=(a.find("span")
+
+for word_paste_bundle in (
+    "js/plugins/word_paste.min.js",
+    "js/plugins.pkgd.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        word_paste_bundle,
+        f"{word_paste_bundle}: a Word for the web list item is copied whole",
+        re.compile(
+            r'(\{var ([\w$]+)=)([\w$]+)\(([\w$]+)\.get\(([\w$]+)\)\.innerHTML\)(,[\w$]+=\(\2\.find\("span"\))'
+        ),
+        lambda m: (
+            f'{m[1]}{m[3]}(function(frLi){{var frOnly=frLi.firstElementChild;'
+            f'return frOnly&&frOnly===frLi.lastElementChild&&'
+            f'!Array.prototype.some.call(frLi.childNodes,function(frNode){{return 3===frNode.nodeType&&/[^ \\t\\n\\r\\f]/.test(frNode.data)}})'
+            f'?frOnly.cloneNode(!0):frLi.cloneNode(!0)}}({m[4]}.get({m[5]}))){m[6]}'
+        ),
+        lambda c: "?frOnly.cloneNode(!0):frLi.cloneNode(!0)}(" in c,
     )
 
 
