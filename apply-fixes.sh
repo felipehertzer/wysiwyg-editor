@@ -110,6 +110,11 @@
 #  58. word_paste bundles — A Word for the web list whose items start with
 #                          white space pastes (it threw "Failed to execute
 #                          'querySelectorAll'" and the paste was lost)
+#  59. core bundles      — A selection that starts or ends inside a
+#                          non-editable fr-deletable element (a merge tag, a
+#                          signature) removes that element whole: Backspace,
+#                          Delete or typing over it did nothing. A drag of
+#                          such a selection moves the element whole
 #
 # Usage:
 #   ./apply-fixes.sh
@@ -2508,6 +2513,92 @@ for word_paste_bundle in (
             f'?frOnly.cloneNode(!0):frLi.cloneNode(!0)}}({m[4]}.get({m[5]}))){m[6]}'
         ),
         lambda c: "?frOnly.cloneNode(!0):frLi.cloneNode(!0)}(" in c,
+    )
+
+
+# ── Fix 59: core bundles — a selection into a fr-deletable removes it whole ──
+#
+# selection.remove turns the selection into markers and then removes nothing
+# when a marker is inside a contenteditable="false" element, so that text
+# inside non-editable content is never edited piece by piece. It doesn't ask
+# whether that element is fr-deletable, Froala's own mark for non-editable
+# content that is removed as a whole (cursor.backspace and cursor.del already
+# remove one next to the caret). So a selection that started or ended inside
+# a merge tag or a signature (a double-click on a word, a triple-click on a
+# line, a drag) was left as it was by Backspace and Delete, and typing over it
+# replaced only the editable part: a signature could not be deleted by
+# selecting it (a pitch on 2026-11-27; the user cleared the whole message and
+# pasted it again). Each marker inside such an element now moves to its edge,
+# the start marker before it and the end marker after it, so the element is
+# removed with the rest of the selection. Only the outermost non-editable
+# element counts: one inside a non-editable element that isn't fr-deletable
+# stays locked, as before.
+#
+# Upstream pattern (variable names change each release):
+#   if(function(){for(var e=b.$el.find(".fr-marker"),t=0;t<e.length;t++)if(E(e[t]).parentsUntil('.fr-element, [contenteditable="true"]','[contenteditable="false"]').length)return;return 1}())
+#
+# Fixed pattern:
+#   for(var frDm=b.$el.find(".fr-marker"),frDi=0;frDi<frDm.length;frDi++){var frDw=E(frDm[frDi]).parentsUntil(
+#     '.fr-element, [contenteditable="true"]','[contenteditable="false"]').last().get(0);frDw&&b.node.isDeletable(frDw)&&
+#     ("true"===frDm[frDi].getAttribute("data-type")?E(frDw).before(frDm[frDi]):E(frDw).after(frDm[frDi]))}
+#   if(function(){…}())
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: a selection into a fr-deletable element removes it whole",
+        re.compile(
+            r'(if\(function\(\)\{for\(var ([\w$]+)=([\w$]+)\.\$el\.find\("\.fr-marker"\),([\w$]+)=0;\4<\2\.length;\4\+\+\)'
+            r'if\(([\w$]+)\(\2\[\4\]\)\.parentsUntil\(\'\.fr-element, \[contenteditable="true"\]\',\'\[contenteditable="false"\]\'\)'
+            r'\.length\)return;return 1\}\(\)\))'
+        ),
+        lambda m: (
+            f'for(var frDm={m[3]}.$el.find(".fr-marker"),frDi=0;frDi<frDm.length;frDi++){{'
+            f'var frDw={m[5]}(frDm[frDi]).parentsUntil(\'.fr-element, [contenteditable="true"]\',\'[contenteditable="false"]\')'
+            f'.last().get(0);frDw&&{m[3]}.node.isDeletable(frDw)&&("true"===frDm[frDi].getAttribute("data-type")'
+            f'?{m[5]}(frDw).before(frDm[frDi]):{m[5]}(frDw).after(frDm[frDi]))}}{m[1]}'
+        ),
+        lambda c: "var frDm=" in c,
+    )
+
+# A drag from the editor into it drops the HTML the browser put on the drag
+# (only what was selected) and then removes the selection from where it was,
+# with selection.remove. With the element now removed whole, a drag of part of
+# a merge tag or a signature would drop that part and lose the rest. When the
+# dragged selection starts or ends inside such an element, it is widened the
+# same way first, and what is dropped is the widened selection's HTML: the
+# element moves whole.
+#
+# Upstream pattern (variable names change each release):
+#   else if(""!==b){v.keys.forceUndo(),…,v.selection.restore(),v.selection.isCollapsed()||(S=!0,T=v.html.getSelected()),v.selection.remove(),
+#
+# Fixed pattern:
+#   …,v.selection.restore(),v.selection.isCollapsed()||(function(){v.selection.save();for(…markers…)…;
+#     v.selection.restore();frDx&&(b=v.html.getSelected())}(),S=!0,T=v.html.getSelected()),v.selection.remove(),
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: a drag from inside a fr-deletable element moves it whole",
+        re.compile(
+            r'(else if\(""!==([\w$]+)\)\{([\w$]+)\.keys\.forceUndo\(\),[^{}]*?\3\.selection\.restore\(\),\3\.selection\.isCollapsed\(\)\|\|\()'
+            r'([\w$]+=!0,[\w$]+=\3\.html\.getSelected\(\)\),\3\.selection\.remove\(\),)'
+        ),
+        lambda m: (
+            f'{m[1]}function(){{{m[3]}.selection.save();'
+            f'for(var frDm={m[3]}.$el.find(".fr-marker"),frDi=0,frDx=!1;frDi<frDm.length;frDi++){{'
+            f'var frDw={m[3]}.$(frDm[frDi]).parentsUntil(\'.fr-element, [contenteditable="true"]\',\'[contenteditable="false"]\')'
+            f'.last().get(0);frDw&&{m[3]}.node.isDeletable(frDw)&&(frDx=!0,"true"===frDm[frDi].getAttribute("data-type")'
+            f'?{m[3]}.$(frDw).before(frDm[frDi]):{m[3]}.$(frDw).after(frDm[frDi]))}}'
+            f'{m[3]}.selection.restore();frDx&&({m[2]}={m[3]}.html.getSelected())}}(),{m[4]}'
+        ),
+        lambda c: "frDx&&(" in c,
     )
 
 
