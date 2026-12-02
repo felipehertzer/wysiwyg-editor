@@ -115,6 +115,19 @@
 #                          signature) removes that element whole: Backspace,
 #                          Delete or typing over it did nothing. A drag of
 #                          such a selection moves the element whole
+#  60. core bundles      — Cells of a role="presentation" (layout) table keep
+#                          their width attribute instead of becoming an inline
+#                          width, which classic Outlook scales with Windows'
+#                          display scaling
+#  61. core bundles      — Office's clipboard is read as its document: Word for
+#                          the web's blank lines, headings, nested lists, line
+#                          breaks and table width; desktop Word's link colour
+#  62. core bundles      — A paste continues the paragraph at the caret with the
+#                          first pasted paragraph, as Word and Google Docs do
+#  63. core bundles      — A table keeps its column widths (Google Docs, Excel)
+#                          when the paste drops its column group
+#  64. core bundles      — An editor started on an element keeps showing its
+#                          content until it sets it (no blank frame on open)
 #
 # Usage:
 #   ./apply-fixes.sh
@@ -2601,6 +2614,394 @@ for core_bundle in (
         lambda c: "frDx&&(" in c,
     )
 
+
+# ── Fix 60: core bundles — a layout table's cells keep their width attribute ──
+#
+# The cleaner turns every cell's width attribute into an inline width, so that
+# Froala's table resizer has a style to change. In an email that undoes what a
+# layout table (role="presentation") says on purpose: classic Outlook sizes a
+# cell by its width attribute, which stays put at Windows' 125% and 150%
+# display scaling, while an inline px width grows with it (images, sized by
+# their attributes, don't). A press release pasted into a pitch centres its
+# 600px card in such a cell, because Outlook ignores max-width: as an inline
+# width the card grows past its header image on a scaled display. Cells of a
+# role="presentation" table keep the attribute; tables people build in the
+# editor carry no role and still get inline widths, as before.
+#
+# Upstream pattern (variable names change each release):
+#   for(var u=w.$el.find("td[width]"),h=0;h<u.length;h++){var g=k(u[h]),m=g.attr("width");m&&(g.css("width",m),g.removeAttr("width"))}
+#
+# Fixed pattern:
+#   …m=g.attr("width");m&&!u[h].closest('table[role="presentation"]')&&(g.css("width",m),g.removeAttr("width"))}
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: a layout table's cells keep their width attribute",
+        re.compile(
+            r'(for\(var ([\w$]+)=[\w$]+\.\$el\.find\("td\[width\]"\),([\w$]+)=0;\3<\2\.length;\3\+\+\)\{var ([\w$]+)=[\w$]+\(\2\[\3\]\),'
+            r'([\w$]+)=\4\.attr\("width"\);\5&&)(\(\4\.css\("width",\5\),\4\.removeAttr\("width"\)\)\})'
+        ),
+        lambda m: f'{m[1]}!{m[2]}[{m[3]}].closest(\'table[role="presentation"]\')&&{m[6]}',
+        lambda c: 'closest(\'table[role="presentation"]\')&&(' in c,
+    )
+
+
+# ── Fix 61: core bundles — Office's clipboard is read as its document ──────
+#
+# Before its clean-up, the paste takes Word for the web's paragraph end marks
+# (span.EOP) out of the clipboard. Word for the web copies its document as it
+# draws it, not as the document is, and the end marks were the only sign of
+# its blank lines, so those went with them. The same copy has:
+# - each list item as a one-item list in a div.ListContainerWrapper, its level
+#   only in data-aria-level: the Word clean-up joined items of one level, but a
+#   deeper one stood apart as a list of its own, not indented;
+# - a heading as <p role="heading" aria-level="1">, its size on its runs: it
+#   pasted as a paragraph, the toolbar saying "Normal";
+# - each Shift+Enter line break as a span holding a space for Word's caret
+#   beside the <br>: an &nbsp; before every break;
+# - a table at width: 0px (its real width is on its cells), so it shrank to its
+#   text, and its cells' classes (FirstRow, SCXW…), kept as fr-original-class;
+# - layout divs (OutlineElement, TableContainer, TableCellContent) set in Word's
+#   interface font, Segoe UI 12px, which reached the email around a table;
+# - a phrase copied out of a paragraph as runs carrying the colour Chrome copied
+#   them in (the page's black) where Word's is automatic (data-contrast="auto").
+# Desktop Word (and Outlook) write a link's colour only in their stylesheet's
+# a:link rule, which no element takes, so a pasted link lost Word's colour.
+# Word's line spacing ("Multiple 1.15") is written as line-height:115%, but
+# Word means 1.15 times the font's own single line (its hhea ascent, descent
+# and gap: 1.2207 em for Aptos and Calibri), where CSS reads 1.15 times the
+# text's size: pasted text sat about 17% tighter than in Word (Word's own PDF:
+# 12pt Aptos lines 17pt apart; CSS gave 13.8pt). Word for the web writes each
+# run's line height in px, which the paste dropped.
+# Read the copy as its document instead: Word for the web's blank lines, real
+# headings at their runs' size, one list with each deeper level inside the item
+# before it (numbering start and markers kept), line breaks, a table as wide as
+# its cells, no layout divs or table classes, automatic colour left to the
+# editor, each paragraph's line pitch as a multiple of its text; desktop Word's
+# links in its Hyperlink colour and its line spacing as Word sets it (the
+# multiple times the font's single line, from Office's and the Mac's common
+# fonts' metrics, else the font as the browser measures it; Exactly and At
+# least stay). Any other copy with end marks loses them, as before.
+#
+# Upstream pattern (variable names change each release):
+#   t=(/<span[^>]+class=["']?EOP\b/i.test(b)&&(b=b.replace(/<span\b[^>]*class=…EOP…<\/span>/gi,"")),null)
+#
+# Fixed pattern:
+#   t=(b=function frOfficeClipboard(frHtml){…}(b),null)
+
+FR_OFFICE_CLIPBOARD = r"""
+function frOfficeClipboard(frHtml){
+function frWordLineSpacing(frWordHtml){
+var frSingle={"aptos":1.2207,"aptos narrow":1.2207,"aptos light":1.2207,"aptos semibold":1.2207,"aptos display":1.2158,"calibri":1.2207,"calibri light":1.2207,"cambria":1.1724,"candara":1.2207,"corbel":1.2075,"century gothic":1.2261,"book antiqua":1.2056,"garamond":1.125,"arial":1.1499,"times new roman":1.1499,"georgia":1.1362,"verdana":1.2153,"tahoma":1.207,"trebuchet ms":1.1611,"courier new":1.1328,"consolas":1.1709,"segoe ui":1.3301};
+var frFamily=function(frDecls){var frMatch=/(?:^|;)\s*font-family\s*:\s*([^;]+)/i.exec(frDecls||"");return frMatch?frMatch[1].split(",")[0].replace(/&quot;|["']/g,"").trim().toLowerCase():null};
+var frSingleOf=function(frName){
+if(!frName)return null;
+if(frSingle[frName])return frSingle[frName];
+var frProbe=document.createElement("div");
+frProbe.style.cssText="position:absolute;visibility:hidden;left:-9999px;font-size:100px;line-height:normal;white-space:nowrap";
+frProbe.style.fontFamily='"'+frName+'"';
+frProbe.textContent="Hg";
+document.body.appendChild(frProbe);
+var frHeight=frProbe.getBoundingClientRect().height;
+frProbe.parentNode.removeChild(frProbe);
+return frHeight>0?(frSingle[frName]=frHeight/100):null;
+};
+var frStyleText=(/<style[^>]*>([\s\S]*?)<\/style>/i.exec(frWordHtml)||[])[1]||"";
+var frRules=[];
+frStyleText.replace(/([^{}]+)\{([^}]*)\}/g,function(frAll,frSelectors,frDecls){frRules.push({selectors:frSelectors.replace(/\/\*[\s\S]*?\*\/|<!--|-->/g,"").split(",").map(function(frSel){return frSel.trim().toLowerCase()}),family:frFamily(frDecls)});return frAll});
+var frFamilyOf=function(frSelector){for(var frIndex=0;frIndex<frRules.length;frIndex++)if(frRules[frIndex].family&&frRules[frIndex].selectors.indexOf(frSelector)>=0)return frRules[frIndex].family;return null};
+var frNormal=frFamilyOf("p.msonormal");
+var frSpaced=function(frDecls,frName){
+if(/mso-line-height-rule\s*:\s*(exactly|at-least)/i.test(frDecls))return frDecls;
+return frDecls.replace(/(^|;)(\s*)line-height\s*:\s*(\d+(?:\.\d+)?%|normal)/i,function(frAll,frLead,frSpace,frValue){
+var frOne=frSingleOf(frName||frNormal);
+if(!frOne)return frAll;
+var frMultiple="normal"===frValue.toLowerCase()?1:parseFloat(frValue)/100;
+return frLead+frSpace+"line-height:"+Math.round(100*frMultiple*frOne)/100;
+});
+};
+frWordHtml=frWordHtml.replace(/(<style[^>]*>)([\s\S]*?)(<\/style>)/i,function(frAll,frOpen,frText,frClose){
+return frOpen+frText.replace(/([^{}]+)\{([^}]*)\}/g,function(frRuleText,frSelectors,frDecls){return frSelectors+"{"+frSpaced(frDecls,frFamily(frDecls)||frFamilyOf(frSelectors.replace(/\/\*[\s\S]*?\*\/|<!--|-->/g,"").split(",")[0].trim().toLowerCase()))+"}"})+frClose;
+});
+return frWordHtml.replace(/<([a-z][a-z0-9]*)(\s[^>]*?)style=(?:'([^']*)'|"([^"]*)")/gi,function(frAll,frTag,frBetween,frSingleQuoted,frDoubleQuoted){
+var frDecls=void 0!==frSingleQuoted?frSingleQuoted:frDoubleQuoted;
+if(!/line-height/i.test(frDecls))return frAll;
+var frClass=(/class=["']?([\w-]+)/i.exec(frAll)||[])[1];
+var frName=frFamily(frDecls)||(frClass?frFamilyOf(frTag.toLowerCase()+"."+frClass.toLowerCase()):null)||frFamilyOf(frTag.toLowerCase());
+var frQuote=void 0!==frSingleQuoted?"'":'"';
+return "<"+frTag+frBetween+"style="+frQuote+frSpaced(frDecls,frName)+frQuote;
+});
+}
+var frWeb=/class="?[^">]*\b(?:OutlineElement|TextRun)\b[^">]*\bSCXW\d+/i.test(frHtml);
+if(!frWeb){
+if(/urn:schemas-microsoft-com:office:word/i.test(frHtml))frHtml=frWordLineSpacing(frHtml);
+var frRule=/urn:schemas-microsoft-com:office:word/i.test(frHtml)&&/a:link[^{]*\{([^}]*)\}/i.exec(frHtml);
+var frColor=frRule&&/(?:^|;)\s*color\s*:\s*([^;]+?)\s*(?:;|$)/i.exec(frRule[1]);
+if(frColor){frHtml=frHtml.replace(/<a(\s[^>]*)>/gi,function(frTag,frAttrs){
+if(!/\shref\s*=/i.test(frAttrs))return frTag;
+var frStyle=/\sstyle\s*=\s*(["'])([\s\S]*?)\1/i.exec(frAttrs);
+if(!frStyle)return "<a"+frAttrs+' style="color:'+frColor[1]+'">';
+return /(?:^|;)\s*color\s*:/i.test(frStyle[2])?frTag:frTag.replace(frStyle[0]," style="+frStyle[1]+"color:"+frColor[1]+";"+frStyle[2]+frStyle[1]);
+});}
+return /<span[^>]+class=["']?EOP\b/i.test(frHtml)?frHtml.replace(/<span\b[^>]*class=["'][^"']*\bEOP\b[^"']*["'][^>]*>[\s\S]*?<\/span>/gi,""):frHtml;
+}
+var frDoc=(new DOMParser).parseFromString(frHtml,"text/html"),frBody=frDoc.body;
+var frPx=function(frValue){var frMatch=/^([\d.]+)(px|pt)$/.exec(frValue||"");return frMatch?parseFloat(frMatch[1])*("pt"===frMatch[2]?4/3:1):0};
+var frAll=function(frSel,frRoot){return Array.prototype.slice.call((frRoot||frBody).querySelectorAll(frSel))};
+var frRemove=function(frEl){frEl.parentNode.removeChild(frEl)};
+var frUnwrap=function(frEl){while(frEl.firstChild)frEl.parentNode.insertBefore(frEl.firstChild,frEl);frRemove(frEl)};
+frAll(".WACAltTextDescribedBy").forEach(frRemove);
+frAll("span.EOP").forEach(frRemove);
+frAll("span.LineBreakBlob").forEach(function(frEl){frEl.parentNode.replaceChild(frDoc.createElement("br"),frEl)});
+frAll('[data-contrast="auto"]').forEach(function(frEl){frEl.style.removeProperty("color")});
+frAll("p.Paragraph").forEach(function(frP){
+if(!frP.textContent.trim()&&!frP.querySelector("img, br"))frP.appendChild(frDoc.createElement("br"));
+var frSizes=[];
+frAll("span.TextRun",frP).forEach(function(frRun){var frSize=frRun.style.fontSize;if(frSize&&frSizes.indexOf(frSize)<0)frSizes.push(frSize)});
+if(1===frSizes.length&&!frP.style.fontSize)frP.style.fontSize=frSizes[0];
+var frPitch=null,frLargest=0;
+frAll("span.TextRun",frP).forEach(function(frRun){var frSize=frPx(frRun.style.fontSize),frLine=frPx(frRun.style.lineHeight);if(frSize&&frLine&&frSize>=frLargest){frLargest=frSize;frPitch=frLine/frSize}frRun.style.removeProperty("line-height")});
+if(frPitch&&!frP.style.lineHeight)frP.style.lineHeight=String(Math.round(100*frPitch)/100);
+});
+frAll('p[role="heading"]').forEach(function(frP){
+var frLevel=frP.getAttribute("aria-level");
+if(!/^[1-6]$/.test(frLevel))return;
+var frHeading=frDoc.createElement("h"+frLevel),frStyle=frP.getAttribute("style");
+if(frStyle)frHeading.setAttribute("style",frStyle);
+while(frP.firstChild)frHeading.appendChild(frP.firstChild);
+frP.parentNode.replaceChild(frHeading,frP);
+});
+var frIsWrapper=function(frNode){return!!frNode&&1===frNode.nodeType&&frNode.classList.contains("ListContainerWrapper")};
+var frSkipSpace=function(frNode,frWay){while(frNode&&3===frNode.nodeType&&!frNode.data.trim())frNode=frNode[frWay];return frNode};
+frAll(".ListContainerWrapper").forEach(function(frFirst){
+if(!frFirst.parentNode||frIsWrapper(frSkipSpace(frFirst.previousSibling,"previousSibling")))return;
+var frRun=[frFirst],frNext=frSkipSpace(frFirst.nextSibling,"nextSibling");
+while(frIsWrapper(frNext)){frRun.push(frNext);frNext=frSkipSpace(frNext.nextSibling,"nextSibling")}
+var frTop=frDoc.createDocumentFragment(),frOpen=[];
+frRun.forEach(function(frWrapper){frAll(":scope > ul, :scope > ol",frWrapper).forEach(function(frList){
+Array.prototype.slice.call(frList.children).forEach(function(frItem){
+if("LI"!==frItem.tagName)return;
+var frLevel=parseInt(frItem.getAttribute("data-aria-level"),10)||1;
+while(frOpen.length&&frOpen[frOpen.length-1].level>frLevel)frOpen.pop();
+var frCurrent=frOpen[frOpen.length-1];
+if(frCurrent&&frCurrent.level===frLevel&&frCurrent.list.tagName!==frList.tagName){frOpen.pop();frCurrent=frOpen[frOpen.length-1]}
+if(!frCurrent||frCurrent.level<frLevel){
+var frNew=frDoc.createElement(frList.tagName.toLowerCase()),frStart=frList.getAttribute("start");
+if(frList.style.listStyleType)frNew.style.listStyleType=frList.style.listStyleType;
+if("OL"===frList.tagName&&frStart&&"1"!==frStart)frNew.setAttribute("start",frStart);
+(frCurrent&&frCurrent.list.lastElementChild||frTop).appendChild(frNew);
+frCurrent={level:frLevel,list:frNew};
+frOpen.push(frCurrent);
+}
+var frLi=frDoc.createElement("li"),frPara=frItem.querySelector(":scope > p")||frItem;
+if(frPara.style.textAlign&&!/^(left|start)$/.test(frPara.style.textAlign))frLi.style.textAlign=frPara.style.textAlign;
+if(frPara.style.fontSize)frLi.style.fontSize=frPara.style.fontSize;
+while(frPara.firstChild)frLi.appendChild(frPara.firstChild);
+frCurrent.list.appendChild(frLi);
+});
+});});
+frFirst.parentNode.insertBefore(frTop,frFirst);
+frRun.forEach(frRemove);
+});
+frAll("table").forEach(function(frTable){
+if(frTable.hasAttribute("width")||parseFloat(frTable.style.width)>0)return;
+var frRow=frTable.querySelector("tr"),frWidth=0;
+if(frRow)Array.prototype.forEach.call(frRow.children,function(frCell){if(/px$/.test(frCell.style.width))frWidth+=parseFloat(frCell.style.width)});
+if(frWidth>0){frTable.style.removeProperty("width");frTable.setAttribute("width",String(Math.round(frWidth)))}
+});
+frAll("table, tbody, thead, tr, td, th").forEach(function(frEl){frEl.removeAttribute("class")});
+frAll(".TableCellContent").forEach(function(frEl){var frCell=frEl.closest("td, th");if(frCell&&frEl.style.padding)frCell.style.padding=frEl.style.padding;frUnwrap(frEl)});
+frAll("div.OutlineElement, div.TableContainer").forEach(frUnwrap);
+return frBody.innerHTML;
+}
+"""
+FR_OFFICE_CLIPBOARD = "".join(line.strip() for line in FR_OFFICE_CLIPBOARD.strip().splitlines())
+
+FR_EOP_TEST = r'''=(/<span[^>]+class=["']?EOP\b/i.test('''
+FR_EOP_STRIP = r'''.replace(/<span\b[^>]*class=["'][^"']*\bEOP\b[^"']*["'][^>]*>[\s\S]*?<\/span>/gi,"")),null)'''
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: Office's clipboard is read as its document",
+        re.compile(
+            r'([\w$]+)' + re.escape(FR_EOP_TEST) + r'([\w$]+)' + re.escape(')&&(') + r'\2=\2' + re.escape(FR_EOP_STRIP)
+        ),
+        lambda m: m[1] + '=(' + m[2] + '=' + FR_OFFICE_CLIPBOARD + '(' + m[2] + '),null)',
+        lambda c: "function frOfficeClipboard(frHtml){" in c,
+    )
+
+# ── Fix 62: core bundles — a paste continues the paragraph at the caret ────
+#
+# Pasting copied paragraphs in the middle of a paragraph, Froala ends that
+# paragraph at the caret and puts the first pasted paragraph after it, on a
+# line of its own. Word, Google Docs and the browser itself continue the
+# paragraph with the first pasted one's text, and the rest follow as
+# paragraphs. Do the same: as a paste starts, note the text before the caret
+# in its paragraph; once the HTML is in, the first pasted paragraph's text
+# joins the paragraph that still ends with that text (in its own font, size,
+# colour, weight, style and highlight, which go on a run around it).
+#
+# Upstream patterns (variable names change each release):
+#   function f(e,t){var n=t||e&&e.clipboardData;if(!1===v.events.trigger("paste.before",[e,t]))
+#   v.html.insert(e,!0)}v.events.trigger("paste.after")
+#
+# Fixed patterns:
+#   …clipboardData;v.frPasteTextBefore=function frTextBeforeCaret(frEditor){…}(v);if(!1===…
+#   v.html.insert(e,!0)}(function frContinuePastedParagraph(frEditor){…})(v),v.events.trigger("paste.after")
+
+FR_TEXT_BEFORE_CARET = r"""
+function frTextBeforeCaret(frEditor){
+var frSelection=frEditor.o_doc.getSelection();
+if(!frSelection||!frSelection.rangeCount)return "";
+var frCaret=frSelection.getRangeAt(0),frAnchor=frCaret.startContainer;
+var frParagraph=(1===frAnchor.nodeType?frAnchor:frAnchor.parentElement);
+frParagraph=frParagraph&&frParagraph.closest("p");
+if(!frParagraph||!frEditor.el.contains(frParagraph))return "";
+var frBefore=frEditor.o_doc.createRange();
+frBefore.selectNodeContents(frParagraph);
+frBefore.setEnd(frCaret.startContainer,frCaret.startOffset);
+return frBefore.toString().replace(/[​﻿]/g,"").trim();
+}
+"""
+FR_CONTINUE_PASTED = r"""
+function frContinuePastedParagraph(frEditor){
+var frBefore=frEditor.frPasteTextBefore;
+frEditor.frPasteTextBefore="";
+if(!frBefore)return;
+var frPasted=frEditor.el.querySelector("[data-pasted]"),frParagraph=frPasted&&frPasted.previousElementSibling;
+if(!frPasted||"P"!==frPasted.tagName||!frParagraph||"P"!==frParagraph.tagName)return;
+if(frParagraph.textContent.replace(/[​﻿]/g,"").trim()!==frBefore)return;
+var frRun=null;
+["font-family","font-size","color","font-weight","font-style","background-color"].forEach(function(frProperty){
+var frValue=frPasted.style.getPropertyValue(frProperty);
+if(frValue){frRun=frRun||frEditor.o_doc.createElement("span");frRun.style.setProperty(frProperty,frValue)}
+});
+var frInto=frRun||frParagraph;
+while(frPasted.firstChild)frInto.appendChild(frPasted.firstChild);
+if(frRun)frParagraph.appendChild(frRun);
+frPasted.parentNode.removeChild(frPasted);
+}
+"""
+FR_TEXT_BEFORE_CARET = "".join(line.strip() for line in FR_TEXT_BEFORE_CARET.strip().splitlines())
+FR_CONTINUE_PASTED = "".join(line.strip() for line in FR_CONTINUE_PASTED.strip().splitlines())
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: a paste notes the text before the caret in its paragraph",
+        re.compile(
+            r'(function [\w$]+\(([\w$]+),([\w$]+)\)\{var [\w$]+=\3\|\|\2&&\2\.clipboardData;)'
+            r'(if\(!1===([\w$]+)\.events\.trigger\("paste\.before",\[\2,\3\]\)\))'
+        ),
+        lambda m: f'{m[1]}{m[5]}.frPasteTextBefore={FR_TEXT_BEFORE_CARET}({m[5]});{m[4]}',
+        lambda c: "function frTextBeforeCaret(frEditor){" in c,
+    )
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: a paste continues the paragraph at the caret",
+        re.compile(r'(([\w$]+)\.html\.insert\(([\w$]+),!0\)\})(\2\.events\.trigger\("paste\.after"\))'),
+        lambda m: f'{m[1]}({FR_CONTINUE_PASTED})({m[2]}),{m[4]}',
+        lambda c: "function frContinuePastedParagraph(frEditor){" in c,
+    )
+
+# ── Fix 63: core bundles — a table keeps its column widths when they go ────
+#
+# Google Docs and Excel give a table's column widths only in its column group
+# (<colgroup><col width="297"><col width="296">), and the table itself none.
+# The paste denies colgroup and col (pasteDeniedTags), so the widths went with
+# them and the table shrank to its text, where Google Docs spans the page.
+# When the clean-up is about to drop column groups, a table without a width of
+# its own takes their sum as its width attribute, and each cell of its first
+# row its column's, as desktop Word writes them.
+#
+# Upstream pattern (variable names change each release):
+#   html:function(e,t,n,o){void 0===t&&(t=[]),void 0===n&&(n=[]),
+#
+# Fixed pattern:
+#   html:function(e,t,n,o){void 0===t&&(t=[]),void 0===n&&(n=[]),e=function frColumnWidths(frHtml,frDenied){…}(e,t),
+
+FR_COLUMN_WIDTHS = r"""
+function frColumnWidths(frHtml,frDenied){
+if(frDenied.indexOf("col")<0||!/<col\b/i.test(frHtml))return frHtml;
+return frHtml.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi,function(frTableHtml){
+if(!/<col\b/i.test(frTableHtml)||/<table\b/i.test(frTableHtml.slice(6)))return frTableHtml;
+var frBox=document.createElement("template");
+frBox.innerHTML=frTableHtml;
+var frTable=frBox.content.querySelector("table");
+if(!frTable)return frTableHtml;
+var frWidths=Array.prototype.map.call(frTable.querySelectorAll(":scope > colgroup > col, :scope > col"),function(frCol){return parseFloat(frCol.getAttribute("width")||frCol.style.width)});
+if(!frWidths.length||frWidths.some(function(frWidth){return!(frWidth>0)}))return frTableHtml;
+if(!frTable.hasAttribute("width")&&!frTable.style.width)frTable.setAttribute("width",String(Math.round(frWidths.reduce(function(frSum,frWidth){return frSum+frWidth},0))));
+var frRow=frTable.querySelector("tr"),frCells=frRow?Array.prototype.slice.call(frRow.children):[];
+if(frCells.length===frWidths.length&&!frCells.some(function(frCell){return frCell.hasAttribute("colspan")})){
+frCells.forEach(function(frCell,frIndex){if(!frCell.hasAttribute("width")&&!frCell.style.width)frCell.setAttribute("width",String(Math.round(frWidths[frIndex])))});
+}
+return frBox.innerHTML;
+});
+}
+"""
+FR_COLUMN_WIDTHS = "".join(line.strip() for line in FR_COLUMN_WIDTHS.strip().splitlines())
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: a table keeps its column widths when its column group goes",
+        re.compile(
+            r'(html:function\(([\w$]+),([\w$]+),[\w$]+,[\w$]+\)\{void 0===\3&&\(\3=\[\]\),void 0===([\w$]+)&&\(\4=\[\]\),)'
+        ),
+        lambda m: f'{m[1]}{m[2]}={FR_COLUMN_WIDTHS}({m[2]},{m[3]}),',
+        lambda c: "function frColumnWidths(frHtml,frDenied){" in c,
+    )
+
+# ── Fix 64: core bundles — an editor keeps showing its content as it starts ─
+#
+# Started on an element that already shows its text (an inline editor opened
+# on a paragraph), the editor notes the element's HTML, then empties the
+# element at once to put its own wrapper in, and only sets the HTML back after
+# a timeout, once its modules are in. In between the element is empty: for a
+# frame or two the text vanishes, the element collapses and everything below
+# it jumps up and back (and a scroll position the collapse no longer allows is
+# lost). The wrapper's inner element now takes the element's own nodes as it
+# is made, so the text stays where it is until the editor sets it again.
+#
+# Upstream pattern (variable names change each release):
+#   :(this.$el=C(this.o_doc.createElement("DIV")),this.el=this.$el.get(0),this.$wp=
+#
+# Fixed pattern:
+#   …this.el=this.$el.get(0),"TEXTAREA"!==this.$oel.get(0).tagName&&function frKeepContentWhileStarting(frFrom,frInto){…}(this.$box.get(0),this.el),this.$wp=
+
+FR_KEEP_CONTENT = (
+    'function frKeepContentWhileStarting(frFrom,frInto){'
+    'if(frFrom&&frFrom!==frInto)while(frFrom.firstChild)frInto.appendChild(frFrom.firstChild)}'
+)
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: an editor keeps showing its content as it starts",
+        re.compile(
+            r'(:\(this\.\$el=[\w$]+\(this\.o_doc\.createElement\("DIV"\)\),this\.el=this\.\$el\.get\(0\),)(this\.\$wp=)'
+        ),
+        lambda m: f'{m[1]}"TEXTAREA"!==this.$oel.get(0).tagName&&{FR_KEEP_CONTENT}(this.$box.get(0),this.el),{m[2]}',
+        lambda c: "function frKeepContentWhileStarting(frFrom,frInto){" in c,
+    )
 
 # ── Print results ──────────────────────────────────────────────────────────
 for status, desc, detail in results:
