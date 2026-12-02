@@ -128,6 +128,14 @@
 #                          when the paste drops its column group
 #  64. core bundles      — An editor started on an element keeps showing its
 #                          content until it sets it (no blank frame on open)
+#  65. core bundles      — One paragraph pasted or dropped into a line with text
+#                          joins that line in its own font, size and colour,
+#                          whatever its paragraph styles (a styled paragraph
+#                          split the line, and words dragged within a styled
+#                          paragraph became a paragraph of their own)
+#  66. core bundles      — Paragraphs pasted into a list item are items: the
+#                          first continues the item at the caret, as Word and
+#                          Google Docs paste them
 #
 # Usage:
 #   ./apply-fixes.sh
@@ -3001,6 +3009,135 @@ for core_bundle in (
         ),
         lambda m: f'{m[1]}"TEXTAREA"!==this.$oel.get(0).tagName&&{FR_KEEP_CONTENT}(this.$box.get(0),this.el),{m[2]}',
         lambda c: "function frKeepContentWhileStarting(frFrom,frInto){" in c,
+    )
+
+# ── Fix 65: core bundles — one pasted paragraph joins a line with text ──────
+#
+# In paragraph mode the paste unwraps a lone pasted <p> into the caret's
+# paragraph only when the <p> has no attributes at all. One with a style (a
+# paragraph copied from a page with its spacing, a Word paragraph, or the
+# selection's own HTML when words are dragged within the editor: Froala's
+# html.getSelected() wraps them in their paragraph whenever it has a style)
+# went in as a block: the line was split around it, and words dragged within a
+# styled paragraph ended up as a paragraph of their own between the two halves
+# of the line they were dropped in ("Drop them" / "these words" / "here.").
+# A lone paragraph pasted or dropped into a line that has text now joins it;
+# what the paragraph's text looked like (font, size, colour, weight, style,
+# highlight) goes on a run around it, as Fix 62 does for the first of several
+# paragraphs. Into an empty line it still goes in as the paragraph it is.
+#
+# Upstream pattern (variable names change each release):
+#   v.opts.enter===U.ENTER_P&&1===s.childNodes.length&&"P"===s.childNodes[0].tagName&&0===s.childNodes[0].attributes.length&&(s.childNodes[0].outerHTML=s.childNodes[0].innerHTML)
+#
+# Fixed pattern:
+#   v.opts.enter===U.ENTER_P&&1===s.childNodes.length&&"P"===s.childNodes[0].tagName&&function frJoinPastedParagraph(frEditor,frParagraph){…}(v,s.childNodes[0])
+
+FR_JOIN_PASTED_PARAGRAPH = r"""
+function frJoinPastedParagraph(frEditor,frParagraph){
+if(0!==frParagraph.attributes.length){
+var frAt=frEditor.selection.element(),frLine=frAt&&frAt.closest?frAt.closest("p, li, h1, h2, h3, h4, h5, h6, pre, td, th"):null;
+if(!frLine||!frEditor.el.contains(frLine)||""===frLine.textContent.replace(/[​﻿]/g,"").trim())return;
+}
+var frRun=null;
+["font-family","font-size","color","font-weight","font-style","background-color"].forEach(function(frProperty){
+var frValue=frParagraph.style.getPropertyValue(frProperty);
+if(frValue){frRun=frRun||frEditor.o_doc.createElement("span");frRun.style.setProperty(frProperty,frValue)}
+});
+if(frRun){frRun.innerHTML=frParagraph.innerHTML;frParagraph.outerHTML=frRun.outerHTML}else frParagraph.outerHTML=frParagraph.innerHTML;
+}
+"""
+FR_JOIN_PASTED_PARAGRAPH = "".join(line.strip() for line in FR_JOIN_PASTED_PARAGRAPH.strip().splitlines())
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: one pasted paragraph joins a line with text",
+        re.compile(
+            r'(([\w$]+)\.opts\.enter===[\w$]+\.ENTER_P&&1===([\w$]+)\.childNodes\.length&&"P"===\3\.childNodes\[0\]\.tagName&&)'
+            r'0===\3\.childNodes\[0\]\.attributes\.length&&\(\3\.childNodes\[0\]\.outerHTML=\3\.childNodes\[0\]\.innerHTML\)'
+        ),
+        lambda m: f'{m[1]}{FR_JOIN_PASTED_PARAGRAPH}({m[2]},{m[3]}.childNodes[0])',
+        lambda c: "function frJoinPastedParagraph(frEditor,frParagraph){" in c,
+    )
+
+
+# ── Fix 66: core bundles — paragraphs pasted into a list item are items ─────
+#
+# Pasting paragraphs into a list item, Froala splits the item at the caret and
+# puts the paste in a new item: the first paragraph's text, then the others as
+# <p>s inside that same item ("First item" / "Pasted A<p>Pasted B</p>"), each
+# with its own paragraph spacing. Word and Google Docs continue the item at the
+# caret with the first paragraph and make each further paragraph an item, as
+# Fix 62 does with paragraphs. Do the same: as the paste starts, note the list
+# the caret is in and the item's text before the caret; once the HTML is in,
+# the item holding paragraphs that follows the item ending at the caret (the
+# split keeps either half in the original element, depending on where the
+# caret was) gives its leading text to that item and becomes one item per
+# paragraph.
+#
+# Fixed patterns (the fork's own Fix 62 code):
+#   …v.frPasteTextBefore=function frTextBeforeCaret(frEditor){…}(v);v.frPasteItem=function frItemAtCaret(frEditor){…}(v);
+#   …(function frContinuePastedParagraph(frEditor){…})(v),(function frPastedParagraphsAsItems(frEditor){…})(v),
+
+FR_ITEM_AT_CARET = r"""
+function frItemAtCaret(frEditor){
+var frSelection=frEditor.o_doc.getSelection();
+if(!frSelection||!frSelection.rangeCount)return null;
+var frCaret=frSelection.getRangeAt(0),frAnchor=frCaret.startContainer;
+var frElement=1===frAnchor.nodeType?frAnchor:frAnchor.parentElement;
+var frBlock=frElement&&frElement.closest("p, li");
+if(!frBlock||"LI"!==frBlock.tagName||!frEditor.el.contains(frBlock))return null;
+var frBefore=frEditor.o_doc.createRange();
+frBefore.selectNodeContents(frBlock);
+frBefore.setEnd(frCaret.startContainer,frCaret.startOffset);
+return{list:frBlock.parentNode,before:frBefore.toString().replace(/[​﻿]/g,"").trim()};
+}
+"""
+FR_PASTED_AS_ITEMS = r"""
+function frPastedParagraphsAsItems(frEditor){
+var frAt=frEditor.frPasteItem;
+frEditor.frPasteItem=null;
+if(!frAt||!frAt.list.isConnected)return;
+var frPasted=Array.prototype.find.call(frAt.list.children,function(frItem){
+var frPrevious=frItem.previousElementSibling;
+return"LI"===frItem.tagName&&frItem.querySelector(":scope > p")&&frPrevious&&"LI"===frPrevious.tagName&&frPrevious.textContent.replace(/[​﻿]/g,"").trim()===frAt.before;
+});
+if(!frPasted)return;
+var frInto=frPasted.previousElementSibling;
+Array.prototype.slice.call(frPasted.childNodes).forEach(function(frNode){
+if(1===frNode.nodeType&&"P"===frNode.tagName){
+frInto=frEditor.o_doc.createElement("li");
+while(frNode.firstChild)frInto.appendChild(frNode.firstChild);
+frPasted.parentNode.insertBefore(frInto,frPasted);
+frNode.parentNode.removeChild(frNode);
+}else frInto.appendChild(frNode);
+});
+if(!frPasted.firstChild)frPasted.parentNode.removeChild(frPasted);
+}
+"""
+FR_ITEM_AT_CARET = "".join(line.strip() for line in FR_ITEM_AT_CARET.strip().splitlines())
+FR_PASTED_AS_ITEMS = "".join(line.strip() for line in FR_PASTED_AS_ITEMS.strip().splitlines())
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: a paste notes the list item at the caret",
+        re.compile(r'(([\w$]+)\.frPasteTextBefore=function frTextBeforeCaret\(frEditor\)\{.*?\}\(\2\);)'),
+        lambda m: f'{m[1]}{m[2]}.frPasteItem={FR_ITEM_AT_CARET}({m[2]});',
+        lambda c: "function frItemAtCaret(frEditor){" in c,
+    )
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: paragraphs pasted into a list item are items",
+        re.compile(r'(\(function frContinuePastedParagraph\(frEditor\)\{.*?\}\)\(([\w$]+)\),)'),
+        lambda m: f'{m[1]}({FR_PASTED_AS_ITEMS})({m[2]}),',
+        lambda c: "function frPastedParagraphsAsItems(frEditor){" in c,
     )
 
 # ── Print results ──────────────────────────────────────────────────────────
