@@ -3,7 +3,8 @@
 # apply-fixes.sh — Re-apply custom fixes after a new Froala release.
 #
 # Fixes applied:
-#   1. image.min.js      — Guard width/height with hasAttribute() check
+#   1. core bundles      — imageOutputSize leaves an image's own width/height
+#                          attributes alone (hasAttribute() check)
 #   2. word_paste.min.js — Preserve "data-fr-image-pasted" during paste cleanup
 #   3. dark.css          — Remove unscoped .fr-clearfix / .fr-hide-by-clipping rules
 #   4. dark.min.css      — Same as above (minified version)
@@ -15,8 +16,8 @@
 #   9. url bundles       — Give a typed www./bare-domain link a real scheme, not "//"
 #  10. link bundles      — Open Link opens a new tab and leaves the link's target alone
 #  11. link bundles      — Put the caret after a link inserted at the caret
-#  12. core bundles      — Undo/redo first save typing that is still waiting for its
-#                          undo step
+#  12. core bundles      — Redo first saves typing that is still waiting for its
+#                          undo step (undo does upstream since 5.6.1)
 #  13. core bundles      — Enter at the end of a formatted P/DIV keeps its formatting
 #                          (ENTER_BR)
 #  14. colors bundles    — Enter in the HEX field applies the colour
@@ -24,8 +25,8 @@
 #  16. core bundles      — Style inlining scores the selector that matched (selector
 #                          lists, :where)
 #  17. image bundles     — An image copied in a browser is uploaded from the clipboard
-#  18. image bundles     — A handle resize writes the new width/height attributes, in
-#                          whole pixels
+#  18. image + core bundles — A handle resize writes the new width/height
+#                          attributes, in whole pixels
 #  19. table bundles     — Table properties keeps an unaligned table where it was
 #  20. core bundles      — Style inlining keeps properties the browser lacks (mso-*)
 #  21. image bundles     — A resize starts from the image's own width, so Cmd/Ctrl+-
@@ -52,8 +53,8 @@
 #                          for Word
 #  35. core bundles      — The selection actions popup doesn't take the focus back
 #                          from the toolbar (Alt+F10 with words selected)
-#  36. core bundles      — keys.forceUndo clears its typing timer handle, so undo
-#                          stops saving a step every time
+#  36. (upstream since 5.6.1) keys.forceUndo clears its typing timer handle, so
+#                          undo stops saving a step every time
 #  37. core bundles      — Formatting into a non-editable wrapper of blocks
 #                          (<signature>) no longer recurses until the stack overflows
 #  38. core bundles      — Formatting met from outside goes around a non-editable
@@ -73,7 +74,7 @@
 #                          (.fr-element): saved images no longer get its 1px padding
 #  44. core bundles      — Style inlining keeps its record of each element's
 #                          properties per element, not one per kind of element
-#  45. image bundles     — imageOutputSize writes no height="auto" for an image
+#  45. core bundles      — imageOutputSize writes no height="auto" for an image
 #                          styled height: auto
 #  46. core bundles      — Two lists side by side that look the same are joined
 #                          (a pasted list's data-pasted, list-style-type or
@@ -179,28 +180,38 @@ def apply_fix(filepath, desc, search_re, replace_fn, already_applied_check, coun
     results.append(("OK", desc, ""))
 
 
-# ── Fix 1: image.min.js — hasAttribute guard for width/height ──────────────
+# ── Fix 1: core bundles — hasAttribute guard for width/height ──────────────
+#
+# imageOutputSize writes each image's width/height attributes into the HTML
+# that html.get returns; an attribute the image already has stays as it is.
+# Up to 5.6.0 this ran in the image plugin (and the script patched only
+# image.min.js); 5.6.1 moved it into the core as html._applyImageOutputSize,
+# which puts the attributes back as they were after the get.
 #
 # Upstream pattern (variable names change each release):
-#   V1=V2[V3].style.width||V1,V4=V2[V3].style.height||FUNC(V2[V3]).height()
+#   V1=V2.style.width||V1,V3=V2.style.height||FUNC(V2).height()
 #
 # Fixed pattern:
-#   V1=!V2[V3].hasAttribute("width")&&(V2[V3].style.width||V1),
-#   V4=!V2[V3].hasAttribute("height")&&(V2[V3].style.height||FUNC(V2[V3]).height())
+#   V1=!V2.hasAttribute("width")&&(V2.style.width||V1),
+#   V3=!V2.hasAttribute("height")&&(V2.style.height||FUNC(V2).height())
 
-apply_fix(
-    "js/plugins/image.min.js",
-    'image.min.js: hasAttribute guard for width/height',
-    re.compile(
-        r'(\w)=(\w)\[(\w)\]\.style\.width\|\|\1,'
-        r'(\w)=\2\[\3\]\.style\.height\|\|(\w)\(\2\[\3\]\)\.height\(\)'
-    ),
-    lambda m: (
-        f'{m[1]}=!{m[2]}[{m[3]}].hasAttribute("width")&&({m[2]}[{m[3]}].style.width||{m[1]}),'
-        f'{m[4]}=!{m[2]}[{m[3]}].hasAttribute("height")&&({m[2]}[{m[3]}].style.height||{m[5]}({m[2]}[{m[3]}]).height())'
-    ),
-    lambda c: 'hasAttribute("width")' in c
-)
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        core_bundle,
+        f'{core_bundle}: hasAttribute guard for width/height',
+        re.compile(
+            r'([\w$]+)=([\w$]+)\.style\.width\|\|\1,'
+            r'([\w$]+)=\2\.style\.height\|\|([\w$]+)\(\2\)\.height\(\)'
+        ),
+        lambda m: (
+            f'{m[1]}=!{m[2]}.hasAttribute("width")&&({m[2]}.style.width||{m[1]}),'
+            f'{m[3]}=!{m[2]}.hasAttribute("height")&&({m[2]}.style.height||{m[4]}({m[2]}).height())'
+        ),
+        lambda c: re.search(r'=!([\w$]+)\.hasAttribute\("width"\)&&\(\1\.style\.width\|\|', c) is not None
+    )
 
 
 # ── Fix 7: image bundles — honor an exact server-signed S3 key ───────────────
@@ -295,19 +306,27 @@ apply_fix(
 # cleanup can remove that internal data attribute when htmlAllowedAttrs is
 # customized. Re-marking uploadable images in paste.afterCleanup keeps
 # paste.after deterministic without requiring app-level sanitizer knowledge.
+# The pasted HTML is parsed in an inert document, as the plugin's own marking
+# does since 5.6.1: in the editor's document a pasted <img> would start
+# loading and run its handlers.
+#
+# Upstream pattern (variable names change each release):
+#   function X(e){e=e.replace(/<img /gi,'<img data-fr-image-pasted="true" ');
+#     var t=S.doc.implementation.createHTMLDocument("").createElement("div");return t.innerHTML=e,…,e}function Y(e){
+#   (5.6.0 and before: var t=S.doc.createElement("div"))
 
 apply_fix(
     "js/plugins/image.min.js",
     'image.min.js: re-mark pasted images after cleanup',
     re.compile(
         r'(function [A-Za-z_$][\w$]*\(e\)\{e=e\.replace\(/<img /gi,\'<img data-fr-image-pasted="true" \'\);'
-        r'var t=([A-Za-z_$][\w$]*)\.doc\.createElement\("div"\);'
+        r'var t=([A-Za-z_$][\w$]*)\.doc\.implementation\.createHTMLDocument\(""\)\.createElement\("div"\);'
         r'return t\.innerHTML=e,[A-Za-z_$][\w$]*=0<t\.textContent\.trim\(\)\.length,e\})'
         r'(function [A-Za-z_$][\w$]*\(e\)\{)'
     ),
     lambda m: (
         m[1]
-        + f'function frReMarkPastedImages(e){{var t={m[2]}.doc.createElement("div");t.innerHTML=e;'
+        + f'function frReMarkPastedImages(e){{var t={m[2]}.doc.implementation.createHTMLDocument("").createElement("div");t.innerHTML=e;'
         + 'for(var a=t.querySelectorAll("img"),i=0;i<a.length;i++){'
         + 'var n=a[i].getAttribute("src")||"";'
         + '(0===n.indexOf("data:")||0===n.indexOf("blob:")||0===n.indexOf("http"))'
@@ -515,28 +534,19 @@ for link_bundle in (
 # that time stepped back past the typing, then the timer saved the reverted
 # state and dropped the redo stack: the typing was gone for good. Flush the
 # pending step (keys.forceUndo) before undoing or redoing, so undo removes just
-# the typing and redo brings it back.
+# the typing and redo brings it back. Undo does this upstream since 5.6.1
+# (run:function(){var V1;V2.keys.forceUndo(),…); redo still doesn't.
 #
 # Upstream pattern (variable names change each release):
-#   run:function(){var V1;1<V2.undo_index&&
 #   redo:function(){var V1;V2.undo_index<V2.undo_stack.length&&
 #
 # Fixed pattern:
-#   run:function(){var V1;V2.keys&&V2.keys.forceUndo(),1<V2.undo_index&&
 #   redo:function(){var V1;V2.keys&&V2.keys.forceUndo(),V2.undo_index<V2.undo_stack.length&&
 
 for core_bundle in (
     "js/froala_editor.min.js",
     "js/froala_editor.pkgd.min.js",
 ):
-    apply_fix(
-        core_bundle,
-        f'{core_bundle}: undo saves pending typing first',
-        re.compile(r'run:function\(\)\{var ([\w$]+);1<([\w$]+)\.undo_index&&'),
-        lambda m: f'run:function(){{var {m[1]};{m[2]}.keys&&{m[2]}.keys.forceUndo(),1<{m[2]}.undo_index&&',
-        lambda c: re.search(r'run:function\(\)\{var [\w$]+;([\w$]+)\.keys&&\1\.keys\.forceUndo\(\),', c)
-        is not None
-    )
     apply_fix(
         core_bundle,
         f'{core_bundle}: redo saves pending typing first',
@@ -719,22 +729,30 @@ for core_bundle in (
 # Make onload a function that inserts the file's data URL; the pasted-image
 # path then uploads it. The files manager plugin has the same code.
 #
-# Upstream pattern (variable names change each release):
-#   R.onload=(A=T,(W=E.opts.imageDefaultWidth)…,void E.events.trigger("paste.after")),R.readAsDataURL(
+# 5.6.1 moved the image plugin's insert into a function of its own, still
+# called at once with the page's src; in Firefox, when the HTML comes from the
+# editor's own copy cache with no HTML on the clipboard, it now compares the
+# file with that src first (left as it is). The files manager plugin keeps the
+# 5.6.0 code.
 #
-# Fixed pattern:
-#   R.onload=function(frEvent){A=frEvent.target.result,(W=E.opts.imageDefaultWidth)…,
-#     void E.events.trigger("paste.after")},R.readAsDataURL(
+# Upstream patterns (variable names change each release):
+#   files manager: R.onload=(A=T,(W=E.opts.imageDefaultWidth)…,void E.events.trigger("paste.after")),R.readAsDataURL(
+#   image:         …?Se(n,t):(i=n,e=t,(t=new FileReader).onload=ye(e),t.readAsDataURL(
+#
+# Fixed patterns:
+#   files manager: R.onload=function(frEvent){A=frEvent.target.result,(W=E.opts.imageDefaultWidth)…,
+#                    void E.events.trigger("paste.after")},R.readAsDataURL(
+#   image:         …?Se(n,t):(i=n,e=t,(t=new FileReader).onload=function(frLoaded){ye(frLoaded.target.result)},
+#                    t.readAsDataURL(
 
-for image_bundle in (
-    "js/plugins/image.min.js",
+for files_bundle in (
     "js/plugins/files_manager.min.js",
     "js/plugins.pkgd.min.js",
     "js/froala_editor.pkgd.min.js",
 ):
     apply_fix(
-        image_bundle,
-        f'{image_bundle}: an image copied in a browser is uploaded from the clipboard',
+        files_bundle,
+        f'{files_bundle}: an image copied in a browser is uploaded from the clipboard (files manager)',
         re.compile(
             r'([\w$]+)\.onload=\(([\w$]+)=[\w$]+,(\(([\w$]+)=([\w$]+)\.opts\.imageDefaultWidth\)[\s\S]{0,500}?'
             r',void \5\.events\.trigger\("paste\.after"\))\),\1\.readAsDataURL\('
@@ -746,6 +764,25 @@ for image_bundle in (
         count=0,
     )
 
+for image_bundle in (
+    "js/plugins/image.min.js",
+    "js/plugins.pkgd.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        image_bundle,
+        f'{image_bundle}: an image copied in a browser is uploaded from the clipboard',
+        re.compile(
+            r'(\?[\w$]+\([\w$]+,[\w$]+\):\([\w$]+=[\w$]+,[\w$]+=[\w$]+,)'
+            r'\(([\w$]+)=new FileReader\)\.onload=([\w$]+)\([\w$]+\),\2\.readAsDataURL\('
+        ),
+        lambda m: (
+            f'{m[1]}({m[2]}=new FileReader).onload=function(frLoaded){{{m[3]}(frLoaded.target.result)}},'
+            f'{m[2]}.readAsDataURL('
+        ),
+        lambda c: '.onload=function(frLoaded){' in c,
+    )
+
 
 # ── Fix 18: image bundles — resizing keeps width/height attributes in step ───
 #
@@ -755,16 +792,17 @@ for image_bundle in (
 # width attribute with the new height: distorted in Outlook. Drop the
 # attributes when a resize ends, as Froala's size popup does, so the new size
 # is written; and write whole pixels, since `height="180.984"` is not a valid
-# HTML dimension.
+# HTML dimension. The attributes are written by the core since 5.6.1 (see
+# Fix 1), so the whole-pixel step patches the core bundles.
 #
 # Upstream patterns (variable names change each release):
-#   R=null,P.hide(),A(),B(),E.undo.saveStep(),E.events.trigger("image.resizeEnd",[I])
-#   T&&L[N].setAttribute("width","".concat(T).replace(/px/,"")),H&&L[N].setAttribute("height","".concat(H).replace(/px/,""))
+#   image: R=null,P.hide(),A(),B(),E.undo.saveStep(),E.events.trigger("image.resizeEnd",[I])
+#   core:  n&&o.setAttribute("width","".concat(n).replace(/px/,"")),r&&o.setAttribute("height","".concat(r).replace(/px/,""))
 #
 # Fixed patterns:
-#   …,I.removeAttr("width").removeAttr("height"),E.undo.saveStep(),…
-#   T&&L[N].setAttribute("width",frPixels(T)),H&&L[N].setAttribute("height",frPixels(H))
-#     where frPixels rounds a px/number value and keeps a percentage
+#   image: …,I.removeAttr("width").removeAttr("height"),E.undo.saveStep(),…
+#   core:  n&&o.setAttribute("width",frPixels(n)),r&&o.setAttribute("height",frPixels(r))
+#            where frPixels rounds a px/number value and keeps a percentage
 
 for image_bundle in (
     "js/plugins/image.min.js",
@@ -785,23 +823,27 @@ for image_bundle in (
         lambda c: re.search(r'([\w$]+)\.removeAttr\("width"\)\.removeAttr\("height"\),[\w$]+\.undo\.saveStep\(\),'
                             r'[\w$]+\.events\.trigger\("image\.resizeEnd",\[\1\]\)', c) is not None
     )
+
+for core_bundle in (
+    "js/froala_editor.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
     apply_fix(
-        image_bundle,
-        f'{image_bundle}: image size attributes are whole pixels',
+        core_bundle,
+        f'{core_bundle}: image size attributes are whole pixels',
         re.compile(
-            r'([\w$]+)&&([\w$]+)\[([\w$]+)\]\.setAttribute\("width",""\.concat\(\1\)\.replace\(/px/,""\)\),'
-            r'([\w$]+)&&\2\[\3\]\.setAttribute\("height",""\.concat\(\4\)\.replace\(/px/,""\)\)'
+            r'([\w$]+)&&([\w$]+)\.setAttribute\("width",""\.concat\(\1\)\.replace\(/px/,""\)\),'
+            r'([\w$]+)&&\2\.setAttribute\("height",""\.concat\(\3\)\.replace\(/px/,""\)\)'
         ),
         lambda m: (
-            f'{m[1]}&&{m[2]}[{m[3]}].setAttribute("width",function(v){{v="".concat(v).replace(/px$/,"");'
+            f'{m[1]}&&{m[2]}.setAttribute("width",function(v){{v="".concat(v).replace(/px$/,"");'
             r'return/^\d+(\.\d+)?$/.test(v)?String(Math.round(parseFloat(v))):v'
             f'}}({m[1]})),'
-            f'{m[4]}&&{m[2]}[{m[3]}].setAttribute("height",function(v){{v="".concat(v).replace(/px$/,"");'
+            f'{m[3]}&&{m[2]}.setAttribute("height",function(v){{v="".concat(v).replace(/px$/,"");'
             r'return/^\d+(\.\d+)?$/.test(v)?String(Math.round(parseFloat(v))):v'
-            f'}}({m[4]}))'
+            f'}}({m[3]}))'
         ),
         lambda c: 'String(Math.round(parseFloat(v))):v' in c,
-        count=0,
     )
 
 
@@ -1236,15 +1278,18 @@ for word_paste_bundle in (
 # the dialog clipped it, hiding Insert and Close. Leave a popup in the editor
 # box where its plugin put it (only AI Assist positions one there), and have AI
 # Assist keep its popup's top, and the X on its corner, below the top of the
-# window and of any scrolling or clipping box the editor is in.
+# window and of any scrolling or clipping box the editor is in. (5.6.1 also
+# moves a popup that fits neither below nor above up into the window, from the
+# same sum; a popup in the editor box is left out of that too.)
 #
 # Upstream patterns (variable names change each release):
-#   core: !g.helpers.isMobile()&&g.$tb&&r.parent().length&&r.parent().get(0)!==g.$tb.get(0)&&(o=r.parent().offset().top,…
+#   core: !g.helpers.isMobile()&&g.$tb&&r.parent().length&&r.parent().get(0)!==g.$tb.get(0)?(o=r.parent().offset().top,…
+#         (5.6.0 and before: …!==g.$tb.get(0)&&(o=r.parent().offset().top,…)
 #   AI:   T.opts.toolbarBottom&&(r=n<0?Math.abs(n)+i+i:n+i),r+=T.helpers.scrollTop(),
 #         (5.5.0 and before added T.$box.offset().top here; 5.6.0 passes a page top)
 #
 # Fixed patterns:
-#   core: …&&r.parent().get(0)!==g.$tb.get(0)&&!(g.$box&&r.parent().get(0)===g.$box.get(0))&&(o=r.parent().offset().top,…
+#   core: …&&r.parent().get(0)!==g.$tb.get(0)&&!(g.$box&&r.parent().get(0)===g.$box.get(0))?(o=r.parent().offset().top,…
 #   AI:   T.opts.toolbarBottom&&(…),r=Math.max(r,function(e){for(var t=0;e&&1===e.nodeType&&e!==e.ownerDocument.body;
 #           e=e.parentNode)/auto|scroll|hidden|clip|overlay/.test(getComputedStyle(e).overflowY)&&(t=Math.max(t,
 #           e.getBoundingClientRect().top));return t}(T.$box[0].parentNode)+15),r+=T.helpers.scrollTop(),
@@ -1258,10 +1303,10 @@ for core_bundle in (
         f'{core_bundle}: a popup in the editor box is not flipped above it',
         re.compile(
             r'(!([\w$]+)\.helpers\.isMobile\(\)&&\2\.\$tb&&([\w$]+)\.parent\(\)\.length&&'
-            r'\3\.parent\(\)\.get\(0\)!==\2\.\$tb\.get\(0\))&&\(([\w$]+)=\3\.parent\(\)\.offset\(\)\.top,'
+            r'\3\.parent\(\)\.get\(0\)!==\2\.\$tb\.get\(0\))\?\(([\w$]+)=\3\.parent\(\)\.offset\(\)\.top,'
         ),
-        lambda m: f'{m[1]}&&!({m[2]}.$box&&{m[3]}.parent().get(0)==={m[2]}.$box.get(0))&&({m[4]}={m[3]}.parent().offset().top,',
-        lambda c: re.search(r'&&!\(([\w$]+)\.\$box&&[\w$]+\.parent\(\)\.get\(0\)===\1\.\$box\.get\(0\)\)&&\(', c) is not None
+        lambda m: f'{m[1]}&&!({m[2]}.$box&&{m[3]}.parent().get(0)==={m[2]}.$box.get(0))?({m[4]}={m[3]}.parent().offset().top,',
+        lambda c: re.search(r'&&!\(([\w$]+)\.\$box&&[\w$]+\.parent\(\)\.get\(0\)===\1\.\$box\.get\(0\)\)\?\(', c) is not None
     )
 
 for ai_bundle in (
@@ -1329,16 +1374,20 @@ for ai_bundle in (
 # padding-left that lines them up under their group button), so the estimate
 # came up a line short at some widths (386–404px editors): the row, overflow:
 # hidden, cut off its last line, AI Assist included. Count the lines the
-# buttons actually wrap to.
+# buttons actually wrap to, for every expanded row (a row that fits the
+# estimate can still wrap, so the estimate no longer decides).
 #
 # Upstream pattern (variable names change each release):
-#   T.$tb.outerWidth()<n&&(i=Math.floor(n/T.$tb.outerWidth()),n+=i*(n/s[0].childElementCount),
-#     i=Math.ceil(n/T.$tb.outerWidth()),a=(T.helpers.getPX(a.css("height"))+e+t)*i,s.css("height",a))
+#   s.hasClass("fr-expanded")&&(…,T.$tb.outerWidth()<n)?(i=Math.floor(n/T.$tb.outerWidth()),
+#     n+=i*(n/s[0].childElementCount),i=Math.ceil(n/T.$tb.outerWidth()),
+#     a=(T.helpers.getPX(a.css("height"))+e+t)*i,s.css("height",a)):s.css("height","")
+#   (5.6.0 and before: …,T.$tb.outerWidth()<n&&(…,s.css("height",a))):s.css("height",""), which kept
+#   the height an expanded row had once it fitted)
 #
 # Fixed pattern:
-#   (a=T.helpers.getPX(a.css("height"))+e+t,n=1/0,e=-1/0,i.each(function(){var frR=this.getBoundingClientRect();
-#     frR.height&&(n=Math.min(n,frR.bottom),e=Math.max(e,frR.bottom))}),i=e<n?1:1+Math.round((e-n)/a),
-#     s.css("height",1<i?a*i:""))
+#   s.hasClass("fr-expanded")&&(…,!0)?(a=T.helpers.getPX(a.css("height"))+e+t,n=1/0,e=-1/0,
+#     i.each(function(){var frR=this.getBoundingClientRect();frR.height&&(n=Math.min(n,frR.bottom),
+#     e=Math.max(e,frR.bottom))}),i=e<n?1:1+Math.round((e-n)/a),s.css("height",1<i?a*i:"")):s.css("height","")
 
 for core_bundle in (
     "js/froala_editor.min.js",
@@ -1348,12 +1397,12 @@ for core_bundle in (
         core_bundle,
         f'{core_bundle}: an expanded "more" row is as tall as its buttons',
         re.compile(
-            r'([\w$]+)\.\$tb\.outerWidth\(\)<([\w$]+)&&\(([\w$]+)=Math\.floor\(\2/\1\.\$tb\.outerWidth\(\)\),'
+            r'([\w$]+)\.\$tb\.outerWidth\(\)<([\w$]+)\)\?\(([\w$]+)=Math\.floor\(\2/\1\.\$tb\.outerWidth\(\)\),'
             r'\2\+=\3\*\(\2/([\w$]+)\[0\]\.childElementCount\),\3=Math\.ceil\(\2/\1\.\$tb\.outerWidth\(\)\),'
             r'([\w$]+)=\(\1\.helpers\.getPX\(\5\.css\("height"\)\)\+([\w$]+)\+([\w$]+)\)\*\3,\4\.css\("height",\5\)\)'
         ),
         lambda m: (
-            f'({m[5]}={m[1]}.helpers.getPX({m[5]}.css("height"))+{m[6]}+{m[7]},{m[2]}=1/0,{m[6]}=-1/0,'
+            f'!0)?({m[5]}={m[1]}.helpers.getPX({m[5]}.css("height"))+{m[6]}+{m[7]},{m[2]}=1/0,{m[6]}=-1/0,'
             f'{m[3]}.each(function(){{var frR=this.getBoundingClientRect();frR.height&&'
             f'({m[2]}=Math.min({m[2]},frR.bottom),{m[6]}=Math.max({m[6]},frR.bottom))}}),'
             f'{m[3]}={m[6]}<{m[2]}?1:1+Math.round(({m[6]}-{m[2]})/{m[5]}),'
@@ -1455,25 +1504,11 @@ for core_bundle in (
 # waiting for its undo step and cancels that timer, but kept the timer's handle,
 # so from the first keystroke on every undo saved a step first. When saving
 # changes the snapshot (an html.get hook that re-serialises the DOM), that
-# dropped the redo stack and undo kept restoring the same state. Clear the handle.
+# dropped the redo stack and undo kept restoring the same state.
 #
-# Upstream pattern (variable names change each release):
-#   forceUndo:function(){n&&(clearTimeout(n),g.undo.saveStep(),o=null)}
-#
-# Fixed pattern:
-#   forceUndo:function(){n&&(clearTimeout(n),n=null,g.undo.saveStep(),o=null)}
-
-for core_bundle in (
-    "js/froala_editor.min.js",
-    "js/froala_editor.pkgd.min.js",
-):
-    apply_fix(
-        core_bundle,
-        f'{core_bundle}: forceUndo clears its typing timer handle',
-        re.compile(r'forceUndo:function\(\)\{([\w$]+)&&\(clearTimeout\(\1\),(?!\1=null,)'),
-        lambda m: f'forceUndo:function(){{{m[1]}&&(clearTimeout({m[1]}),{m[1]}=null,',
-        lambda c: re.search(r'forceUndo:function\(\)\{([\w$]+)&&\(clearTimeout\(\1\),\1=null,', c) is not None
-    )
+# Froala clears the handle since 5.6.1, with the code this fix wrote
+# (forceUndo:function(){n&&(clearTimeout(n),n=null,g.undo.saveStep(),o=null)}),
+# so there is nothing left to apply.
 
 
 # ── Fix 37: core bundles — formatting into a non-editable wrapper of blocks ─
@@ -1844,7 +1879,7 @@ for core_bundle in (
     )
 
 
-# ── Fix 45: image bundles — imageOutputSize writes no height="auto" ──────────
+# ── Fix 45: core bundles — imageOutputSize writes no height="auto" ───────────
 #
 # imageOutputSize gives an image its missing width/height attributes (what
 # Outlook sizes it by) from its CSS size, or else from its size on screen. The
@@ -1853,31 +1888,29 @@ for core_bundle in (
 # value. Take the height from a CSS height in pixels, or from the screen when
 # there is no CSS height; a keyword like auto writes none, which is what it
 # means. (Measuring it on screen instead would freeze a fluid image's height
-# at its size in the composer, out of proportion on a phone.)
+# at its size in the composer, out of proportion on a phone.) The core writes
+# the attributes since 5.6.1 (see Fix 1); before, the image plugin did.
 #
-# Upstream pattern (variable names change each release; Fix 1 guards it in
-# image.min.js):
-#   n=i[e].style.height||C(i[e]).height()
+# Upstream pattern (variable names change each release; Fix 1 guards it):
+#   r=o.style.height||k(o).height()
 #
 # Fixed pattern:
-#   n=(/^\d+(\.\d+)?(px)?$/.test(i[e].style.height)?i[e].style.height:!i[e].style.height&&C(i[e]).height())
+#   r=(/^\d+(\.\d+)?(px)?$/.test(o.style.height)?o.style.height:!o.style.height&&k(o).height())
 
-for image_bundle in (
-    "js/plugins/image.min.js",
-    "js/plugins.pkgd.min.js",
+for core_bundle in (
+    "js/froala_editor.min.js",
     "js/froala_editor.pkgd.min.js",
 ):
     apply_fix(
-        image_bundle,
-        f'{image_bundle}: imageOutputSize writes no height="auto"',
-        re.compile(r'([\w$]+)\[([\w$]+)\]\.style\.height\|\|([\w$]+)\(\1\[\2\]\)\.height\(\)'),
+        core_bundle,
+        f'{core_bundle}: imageOutputSize writes no height="auto"',
+        re.compile(r'([\w$]+)\.style\.height\|\|([\w$]+)\(\1\)\.height\(\)'),
         lambda m: (
             r'(/^\d+(\.\d+)?(px)?$/.test('
-            f'{m[1]}[{m[2]}].style.height)?{m[1]}[{m[2]}].style.height'
-            f':!{m[1]}[{m[2]}].style.height&&{m[3]}({m[1]}[{m[2]}]).height())'
+            f'{m[1]}.style.height)?{m[1]}.style.height'
+            f':!{m[1]}.style.height&&{m[2]}({m[1]}).height())'
         ),
-        lambda c: re.search(r'\(px\)\?\$/\.test\([\w$]+\[[\w$]+\]\.style\.height\)', c) is not None,
-        count=0,
+        lambda c: re.search(r'\(px\)\?\$/\.test\([\w$]+\.style\.height\)', c) is not None,
     )
 
 
@@ -2215,20 +2248,31 @@ for image_bundle in (
 # (webkit-fake-url) or links another site; otherwise leave the HTML to the
 # paste as it is (pictures it can't show become PA's placeholders).
 #
+# Since 5.6.1 Firefox takes the editor's own copy cache whenever the
+# clipboard's HTML is empty, also when the clipboard has no HTML at all (a
+# screenshot, a file), and flags that HTML as unchecked: it may be from an
+# earlier copy. The image plugin then compares the picture file with it. This
+# fix leaves such a paste alone, as it did on 5.6.0, which took the cache only
+# when the clipboard had text/html.
+#
 # Upstream pattern (variable names change each release):
-#   …S.browser.mozilla&&e&&(…)&&(t=S.paste.getCachedClipboardData("html"));e=(new DOMParser).parseFromString(t,"text/html").querySelector("img");
-#   (the "&&e" is 5.6.0's: Firefox's cached HTML only when the clipboard has text/html)
+#   …var e=!1,i=a.types&&…"text/html");S.browser.mozilla&&(""===t||…)&&(t=S.paste.getCachedClipboardData("html"),e=!i);
+#     var i=(new DOMParser).parseFromString(t,"text/html").querySelector("img");
+#   (5.6.0: S.browser.mozilla&&e&&(…)&&(t=S.paste.getCachedClipboardData("html"));e=(new DOMParser)…)
 #
 # Fixed pattern:
-#   …(t=S.paste.getCachedClipboardData("html"));var frCopy=…,frImages=frCopy.querySelectorAll("img");
-#     if(1<frImages.length||frImages.length&&frCopy.body.textContent…trim()){…read the files, set the
-#     sources, S.selection.restore(),S.paste.clean(frCopy.body.innerHTML)…;return!1}e=(new DOMParser)…
+#   …(t=S.paste.getCachedClipboardData("html"),e=!i);var frCopy=…,frImages=frCopy.querySelectorAll("img");
+#     if(!e&&(1<frImages.length||frImages.length&&frCopy.body.textContent…trim())){…read the files, set the
+#     sources, S.selection.restore(),S.paste.clean(frCopy.body.innerHTML)…;return!1}var i=(new DOMParser)…
 
 def paste_whole_copy(m):
     S, t, a = m['S'], m['t'], m['a']
+    paste_it = '1<frImages.length||frImages.length&&(frCopy.body?frCopy.body.textContent:"").replace(/\\u200B/g,"").trim()'
+    if m.groupdict().get('unchecked'):
+        paste_it = f'!{m["unchecked"]}&&({paste_it})'
     return (
         f'{m["head"]}var frCopy=(new DOMParser).parseFromString({t},"text/html"),frImages=frCopy.querySelectorAll("img");'
-        f'if(1<frImages.length||frImages.length&&(frCopy.body?frCopy.body.textContent:"").replace(/\\u200B/g,"").trim()){{'
+        f'if({paste_it}){{'
         f'for(var frFiles=[],frI=0;frI<{a}.items.length;frI++){{var frF="file"==={a}.items[frI].kind&&{a}.items[frI].getAsFile();'
         'frF&&/^image\\//.test(frF.type)&&frFiles.push(frF)}'
         'if(frFiles.length!==frImages.length)return!0;'
@@ -2249,10 +2293,10 @@ for image_bundle in (
         image_bundle,
         f'{image_bundle}: a copy with text and picture files pastes whole',
         re.compile(
-            r'(?P<head>var (?P<a>[\w$]+)=[\w$]+\|\|[\w$]+&&[\w$]+\.clipboardData;if\((?P=a)&&(?P=a)\.items\)\{.{0,400}?'
-            r'(?P<S>[\w$]+)\.browser\.mozilla&&[\w$]+&&\(""===(?P<t>[\w$]+)\|\|/<!--StartFragment-->\(\[ \]\)<!--EndFragment-->/\.test\((?P=t)\)\)'
-            r'&&\((?P=t)=(?P=S)\.paste\.getCachedClipboardData\("html"\)\);)'
-            r'(?P<tail>[\w$]+=\(new DOMParser\)\.parseFromString\((?P=t),"text/html"\)\.querySelector\("img"\);)',
+            r'(?P<head>var (?P<a>[\w$]+)=[\w$]+\|\|[\w$]+&&[\w$]+\.clipboardData;if\((?P=a)&&(?P=a)\.items\)\{.{0,600}?'
+            r'(?P<S>[\w$]+)\.browser\.mozilla&&\(""===(?P<t>[\w$]+)\|\|/<!--StartFragment-->\(\[ \]\)<!--EndFragment-->/\.test\((?P=t)\)\)'
+            r'&&\((?P=t)=(?P=S)\.paste\.getCachedClipboardData\("html"\),(?P<unchecked>[\w$]+)=![\w$]+\);)'
+            r'(?P<tail>var [\w$]+=\(new DOMParser\)\.parseFromString\((?P=t),"text/html"\)\.querySelector\("img"\);)',
             re.S
         ),
         paste_whole_copy,
@@ -3026,11 +3070,17 @@ for core_bundle in (
 # highlight) goes on a run around it, as Fix 62 does for the first of several
 # paragraphs. Into an empty line it still goes in as the paragraph it is.
 #
+# Since 5.6.1 the unwrap takes the lone block of the default tag, so in DIV
+# mode a lone <div> with no attributes is unwrapped too; that is left as it is.
+#
 # Upstream pattern (variable names change each release):
-#   v.opts.enter===U.ENTER_P&&1===s.childNodes.length&&"P"===s.childNodes[0].tagName&&0===s.childNodes[0].attributes.length&&(s.childNodes[0].outerHTML=s.childNodes[0].innerHTML)
+#   n=v.html.defaultTag();if(n&&1===s.childNodes.length&&s.childNodes[0].tagName===n.toUpperCase()&&
+#     0===s.childNodes[0].attributes.length&&(s.childNodes[0].outerHTML=s.childNodes[0].innerHTML),…
+#   (5.6.0 and before: v.opts.enter===U.ENTER_P&&1===s.childNodes.length&&"P"===s.childNodes[0].tagName&&0===…)
 #
 # Fixed pattern:
-#   v.opts.enter===U.ENTER_P&&1===s.childNodes.length&&"P"===s.childNodes[0].tagName&&function frJoinPastedParagraph(frEditor,frParagraph){…}(v,s.childNodes[0])
+#   …s.childNodes[0].tagName===n.toUpperCase()&&("P"===s.childNodes[0].tagName?
+#     function frJoinPastedParagraph(frEditor,frParagraph){…}(v,s.childNodes[0]):0===s.childNodes[0].attributes.length&&(…)),…
 
 FR_JOIN_PASTED_PARAGRAPH = r"""
 function frJoinPastedParagraph(frEditor,frParagraph){
@@ -3056,10 +3106,11 @@ for core_bundle in (
         core_bundle,
         f"{core_bundle}: one pasted paragraph joins a line with text",
         re.compile(
-            r'(([\w$]+)\.opts\.enter===[\w$]+\.ENTER_P&&1===([\w$]+)\.childNodes\.length&&"P"===\3\.childNodes\[0\]\.tagName&&)'
-            r'0===\3\.childNodes\[0\]\.attributes\.length&&\(\3\.childNodes\[0\]\.outerHTML=\3\.childNodes\[0\]\.innerHTML\)'
+            r'(([\w$]+)=([\w$]+)\.html\.defaultTag\(\);if\(\2&&1===([\w$]+)\.childNodes\.length&&'
+            r'\4\.childNodes\[0\]\.tagName===\2\.toUpperCase\(\)&&)'
+            r'(0===\4\.childNodes\[0\]\.attributes\.length&&\(\4\.childNodes\[0\]\.outerHTML=\4\.childNodes\[0\]\.innerHTML\))'
         ),
-        lambda m: f'{m[1]}{FR_JOIN_PASTED_PARAGRAPH}({m[2]},{m[3]}.childNodes[0])',
+        lambda m: f'{m[1]}("P"==={m[4]}.childNodes[0].tagName?{FR_JOIN_PASTED_PARAGRAPH}({m[3]},{m[4]}.childNodes[0]):{m[5]})',
         lambda c: "function frJoinPastedParagraph(frEditor,frParagraph){" in c,
     )
 
@@ -3078,7 +3129,19 @@ for core_bundle in (
 # caret was) gives its leading text to that item and becomes one item per
 # paragraph.
 #
-# Fixed patterns (the fork's own Fix 62 code):
+# Since 5.6.1 html.insert makes the items itself when the paste is only
+# paragraphs: one new item per paragraph, between the two halves of the item,
+# so the first paragraph no longer continues the item at the caret. During a
+# paste that noted a list item, the items it makes are marked; once the HTML
+# is in, the first marked item joins the item ending at the caret, and the
+# marks go.
+#
+# Upstream pattern (variable names change each release):
+#   …o.map(function(e){for(var t=w.doc.createElement("li"),n=0;n<r.attributes.length;n++)"id"!==…;
+#     return t.innerHTML=e.innerHTML,t.outerHTML}).join("")
+#
+# Fixed patterns (the last two are the fork's own Fix 62 code):
+#   …t.setAttribute(r.attributes[n].name,r.attributes[n].value);w.frPasteItem&&t.setAttribute("data-fr-pasted-item","true");return …
 #   …v.frPasteTextBefore=function frTextBeforeCaret(frEditor){…}(v);v.frPasteItem=function frItemAtCaret(frEditor){…}(v);
 #   …(function frContinuePastedParagraph(frEditor){…})(v),(function frPastedParagraphsAsItems(frEditor){…})(v),
 
@@ -3100,7 +3163,17 @@ FR_PASTED_AS_ITEMS = r"""
 function frPastedParagraphsAsItems(frEditor){
 var frAt=frEditor.frPasteItem;
 frEditor.frPasteItem=null;
+var frMade=frEditor.el.querySelectorAll("li[data-fr-pasted-item]"),frFirst=frMade[0];
+for(var frM=0;frM<frMade.length;frM++)frMade[frM].removeAttribute("data-fr-pasted-item");
 if(!frAt||!frAt.list.isConnected)return;
+if(frFirst){
+var frCaretItem=frFirst.previousElementSibling;
+if(frCaretItem&&"LI"===frCaretItem.tagName&&frCaretItem.textContent.replace(/[​﻿]/g,"").trim()===frAt.before){
+while(frFirst.firstChild)frCaretItem.appendChild(frFirst.firstChild);
+frFirst.parentNode.removeChild(frFirst);
+}
+return;
+}
 var frPasted=Array.prototype.find.call(frAt.list.children,function(frItem){
 var frPrevious=frItem.previousElementSibling;
 return"LI"===frItem.tagName&&frItem.querySelector(":scope > p")&&frPrevious&&"LI"===frPrevious.tagName&&frPrevious.textContent.replace(/[​﻿]/g,"").trim()===frAt.before;
@@ -3131,6 +3204,18 @@ for core_bundle in (
         re.compile(r'(([\w$]+)\.frPasteTextBefore=function frTextBeforeCaret\(frEditor\)\{.*?\}\(\2\);)'),
         lambda m: f'{m[1]}{m[2]}.frPasteItem={FR_ITEM_AT_CARET}({m[2]});',
         lambda c: "function frItemAtCaret(frEditor){" in c,
+    )
+    apply_fix(
+        core_bundle,
+        f"{core_bundle}: the items a paste makes in a list are marked",
+        re.compile(
+            r'(\.map\(function\(([\w$]+)\)\{for\(var ([\w$]+)=([\w$]+)\.doc\.createElement\("li"\),([\w$]+)=0;'
+            r'\5<([\w$]+)\.attributes\.length;\5\+\+\)"id"!==\6\.attributes\[\5\]\.name&&'
+            r'\3\.setAttribute\(\6\.attributes\[\5\]\.name,\6\.attributes\[\5\]\.value\);)'
+            r'(return \3\.innerHTML=\2\.innerHTML,\3\.outerHTML\})'
+        ),
+        lambda m: f'{m[1]}{m[4]}.frPasteItem&&{m[3]}.setAttribute("data-fr-pasted-item","true");{m[7]}',
+        lambda c: '.setAttribute("data-fr-pasted-item","true");' in c,
     )
     apply_fix(
         core_bundle,
