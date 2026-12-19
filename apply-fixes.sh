@@ -137,6 +137,8 @@
 #  66. core bundles      — Paragraphs pasted into a list item are items: the
 #                          first continues the item at the caret, as Word and
 #                          Google Docs paste them
+#  67. word_paste bundles — Clean keeps the space Word gives a paragraph before
+#                          and after (a table's cells arrived as tall rows)
 #
 # Usage:
 #   ./apply-fixes.sh
@@ -3223,6 +3225,35 @@ for core_bundle in (
         re.compile(r'(\(function frContinuePastedParagraph\(frEditor\)\{.*?\}\)\(([\w$]+)\),)'),
         lambda m: f'{m[1]}({FR_PASTED_AS_ITEMS})({m[2]}),',
         lambda c: "function frPastedParagraphsAsItems(frEditor){" in c,
+    )
+
+# ── Fix 67: word_paste bundles — Clean keeps a paragraph's space before and after ─
+#
+# The Word paste question's Clean keeps only list-style-type and margin-left
+# (a list's markers and its nesting), so each paragraph loses the space Word
+# gives it before and after (Format → Paragraph → Spacing). The editor around
+# the paste then has nothing to go by: a paragraph without spacing of its own
+# takes the browser's 1em, and a table whose cells Word spaces at 0 arrived as
+# tall rows. Keep the space before and after as well; fonts, sizes, colours,
+# shading and the rest still go.
+#
+# Upstream pattern (variable names change each release):
+#   t||(M.opts.wordAllowedStyleProps=["list-style-type","margin-left"])
+#
+# Fixed pattern:
+#   t||(M.opts.wordAllowedStyleProps=["list-style-type","margin-left","margin","margin-top","margin-bottom"])
+
+for word_paste_bundle in (
+    "js/plugins/word_paste.min.js",
+    "js/plugins.pkgd.min.js",
+    "js/froala_editor.pkgd.min.js",
+):
+    apply_fix(
+        word_paste_bundle,
+        f"{word_paste_bundle}: Clean keeps a paragraph's space before and after",
+        re.compile(r'(\.opts\.wordAllowedStyleProps=\["list-style-type","margin-left")\]'),
+        lambda m: f'{m[1]},"margin","margin-top","margin-bottom"]',
+        lambda c: '.opts.wordAllowedStyleProps=["list-style-type","margin-left","margin","margin-top","margin-bottom"]' in c,
     )
 
 # ── Print results ──────────────────────────────────────────────────────────
